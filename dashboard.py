@@ -881,16 +881,16 @@ div[data-testid="stMainBlockContainer"] > div > div > div:nth-child(1) button {
 # FETCH LIVE DATA
 # ─────────────────────────────────────────────
 
-def fetch_live_data():
+def fetch_live_data(fetch_ce=True, fetch_pe=True):
     fyers = get_fyers_client()
     if fyers is None:
         return pd.DataFrame()
 
     with st.spinner("Fetching option & spot prices from Fyers..."):
-        df_sx_ce   = fetch_candles(fyers, sym_sx_ce, candle_interval, date_str)
-        df_sx_pe   = fetch_candles(fyers, sym_sx_pe, candle_interval, date_str)
-        df_nf_ce   = fetch_candles(fyers, sym_nf_ce, candle_interval, date_str)
-        df_nf_pe   = fetch_candles(fyers, sym_nf_pe, candle_interval, date_str)
+        df_sx_ce   = fetch_candles(fyers, sym_sx_ce, candle_interval, date_str) if fetch_ce else pd.DataFrame()
+        df_sx_pe   = fetch_candles(fyers, sym_sx_pe, candle_interval, date_str) if fetch_pe else pd.DataFrame()
+        df_nf_ce   = fetch_candles(fyers, sym_nf_ce, candle_interval, date_str) if fetch_ce else pd.DataFrame()
+        df_nf_pe   = fetch_candles(fyers, sym_nf_pe, candle_interval, date_str) if fetch_pe else pd.DataFrame()
         df_sx_spot = fetch_candles(fyers, "BSE:SENSEX-INDEX", candle_interval, date_str)
         if df_sx_spot.empty:
             df_sx_spot = fetch_candles(fyers, "BSE:SENSEX", candle_interval, date_str)
@@ -902,8 +902,13 @@ def fetch_live_data():
         else:
             st.session_state["spot_debug"] = ""
 
-    if any(df.empty for df in [df_sx_ce, df_sx_pe, df_nf_ce, df_nf_pe]):
-        st.warning(f"⚠️ One or more symbols returned no data. Built: `{sym_sx_ce}` | `{sym_sx_pe}` | `{sym_nf_ce}` | `{sym_nf_pe}`")
+    if not fetch_ce and not fetch_pe:
+        st.warning("Select CE, PE, or both before fetching data.")
+        return pd.DataFrame()
+    requested_frames = ([df_sx_ce, df_nf_ce] if fetch_ce else []) + ([df_sx_pe, df_nf_pe] if fetch_pe else [])
+    if any(frame.empty for frame in requested_frames):
+        requested_symbols = ([sym_sx_ce, sym_nf_ce] if fetch_ce else []) + ([sym_sx_pe, sym_nf_pe] if fetch_pe else [])
+        st.warning(f"⚠️ One or more selected symbols returned no data: {' | '.join(f'`{symbol}`' for symbol in requested_symbols)}")
         return pd.DataFrame()
 
     df_sx_ce   = df_sx_ce[~df_sx_ce.index.duplicated(keep="last")]
@@ -913,25 +918,33 @@ def fetch_live_data():
     df_sx_spot = df_sx_spot[~df_sx_spot.index.duplicated(keep="last")]
     df_nf_spot = df_nf_spot[~df_nf_spot.index.duplicated(keep="last")]
 
-    common_idx = df_sx_ce.index.intersection(df_sx_pe.index).intersection(df_nf_ce.index).intersection(df_nf_pe.index)
-    df = pd.DataFrame({
-        "sensex_ce": df_sx_ce["close"].reindex(common_idx),
-        "sensex_pe": df_sx_pe["close"].reindex(common_idx),
-        "nifty_ce" : df_nf_ce["close"].reindex(common_idx),
-        "nifty_pe" : df_nf_pe["close"].reindex(common_idx),
-    }).dropna()
+    active_frames = ([df_sx_ce, df_nf_ce] if fetch_ce else []) + ([df_sx_pe, df_nf_pe] if fetch_pe else [])
+    common_idx = active_frames[0].index
+    for frame in active_frames[1:]:
+        common_idx = common_idx.intersection(frame.index)
+    data = {}
+    if fetch_ce:
+        data["sensex_ce"] = df_sx_ce["close"].reindex(common_idx)
+        data["nifty_ce"] = df_nf_ce["close"].reindex(common_idx)
+    if fetch_pe:
+        data["sensex_pe"] = df_sx_pe["close"].reindex(common_idx)
+        data["nifty_pe"] = df_nf_pe["close"].reindex(common_idx)
+    df = pd.DataFrame(data).dropna()
 
     # Synthetic Future = Spot + CE - PE
-    if not df_sx_spot.empty and not df_nf_spot.empty:
+    if fetch_ce and fetch_pe and not df_sx_spot.empty and not df_nf_spot.empty:
         df["sensex_spot"] = df_sx_spot["close"].reindex(df.index, method="ffill")
         df["nifty_spot"]  = df_nf_spot["close"].reindex(df.index, method="ffill")
         df["synth_sensex"] = df["sensex_spot"] + df["sensex_ce"] - df["sensex_pe"]
         df["synth_nifty"]  = df["nifty_spot"]  + df["nifty_ce"]  - df["nifty_pe"]
         df["synth_ratio"]  = df["synth_sensex"] / df["synth_nifty"]
 
-    df["ce_spread"] = df["sensex_ce"] - (df["nifty_ce"] * multiplier)
-    df["pe_spread"] = df["sensex_pe"] - (df["nifty_pe"] * multiplier)
-    df["diff"]      = df["ce_spread"] + df["pe_spread"]
+    if fetch_ce:
+        df["ce_spread"] = df["sensex_ce"] - (df["nifty_ce"] * multiplier)
+    if fetch_pe:
+        df["pe_spread"] = df["sensex_pe"] - (df["nifty_pe"] * multiplier)
+    if fetch_ce and fetch_pe:
+        df["diff"] = df["ce_spread"] + df["pe_spread"]
     return df
 
 # ─────────────────────────────────────────────
@@ -951,7 +964,7 @@ if "df_mcx" not in st.session_state:
 # TABS
 # ─────────────────────────────────────────────
 
-tab1, tab2, tab3, tab4, tab5 = st.tabs(["📊 Spread Dashboard", "🧮 Butterfly", "📐 IV Analysis","🦋 Butterfly Straddle", "🔶 MCX Spread"])
+tab1, tab2, tab4, tab5 = st.tabs(["📊 Spread Dashboard", "🧮 Butterfly", "🦋 Butterfly Straddle", "🔶 MCX Spread"])
 
 # ─────────────────────────────────────────────
 # TAB 2 — CUSTOM 4-LEG BUILDER
@@ -1388,10 +1401,14 @@ with tab1:
     with r0[1]: multiplier     = st.number_input("Ratio", value=3.3, step=0.1, min_value=0.1, key="mult")
     with r0[2]: candle_interval= st.selectbox("Interval (min)", [1, 3, 5, 10, 15, 30, 60], index=2, key="interval")
     with r0[3]: show_diff      = st.checkbox("4-Leg Chart", value=True, key="show_diff")
-    with r0[4]: auto_refresh   = st.checkbox("Auto Refresh", value=True, key="auto_ref")
+    with r0[4]: auto_refresh   = st.checkbox("Auto Refresh", value=False, key="auto_ref")
     with r0[5]: refresh_secs   = st.slider("Refresh (sec)", 5, 60, REFRESH_SECONDS, key="ref_sec")
     with r0[6]: st.markdown("<div style='height:28px'></div>", unsafe_allow_html=True)
     with r0[7]: fetch_btn      = st.button("⟳  FETCH DATA", use_container_width=True, type="primary", key="fetch_btn")
+
+    side_cols = st.columns([1, 1, 6])
+    with side_cols[0]: fetch_ce = st.checkbox("Fetch CE", value=True, key="fetch_ce")
+    with side_cols[1]: fetch_pe = st.checkbox("Fetch PE", value=True, key="fetch_pe")
 
     date_str = selected_date.strftime("%Y-%m-%d")
 
@@ -1429,22 +1446,24 @@ with tab1:
     # Fetch only when the user explicitly presses FETCH DATA; after a
     # successful fetch, the existing Auto Refresh block can take over.
     if fetch_btn:
-        st.session_state.df = fetch_live_data()
+        st.session_state.df = fetch_live_data(fetch_ce, fetch_pe)
     df = st.session_state.df
 
     if df.empty:
         st.info("👆 Set your options above and click **Fetch Data**.")
     else:
         latest   = df.iloc[-1]
-        ce_val   = latest["ce_spread"]
-        pe_val   = latest["pe_spread"]
-        diff_val = latest["diff"]
+        has_ce = "ce_spread" in df.columns
+        has_pe = "pe_spread" in df.columns
+        ce_val   = latest["ce_spread"] if has_ce else None
+        pe_val   = latest["pe_spread"] if has_pe else None
+        diff_val = latest["diff"] if has_ce and has_pe else None
         updated  = df.index[-1].strftime("%H:%M:%S")
         is_today = date_str == date.today().strftime("%Y-%m-%d")
 
-        ce_delta  = ce_val  - df["ce_spread"].iloc[-2]  if len(df) > 1 else 0
-        pe_delta  = pe_val  - df["pe_spread"].iloc[-2]  if len(df) > 1 else 0
-        diff_delta= diff_val- df["diff"].iloc[-2]        if len(df) > 1 else 0
+        ce_delta  = ce_val - df["ce_spread"].iloc[-2] if has_ce and len(df) > 1 else 0
+        pe_delta  = pe_val - df["pe_spread"].iloc[-2] if has_pe and len(df) > 1 else 0
+        diff_delta= diff_val - df["diff"].iloc[-2] if has_ce and has_pe and len(df) > 1 else 0
 
         def delta_html(v):
             arrow = "▲" if v >= 0 else "▼"
@@ -1455,37 +1474,18 @@ with tab1:
 
         st.markdown(f"""
         <div class="metrics-grid">
-            <div class="metric-card card-ce">
-                <div class="metric-badge">📈</div>
-                <div class="metric-label">CE SPREAD</div>
-                <div class="metric-value val-ce">{ce_val:+.1f}</div>
-                <div class="metric-sub">{sensex_underlying} CE − {nifty_underlying} CE &times;{multiplier} &nbsp; {delta_html(ce_delta)}</div>
-            </div>
-            <div class="metric-card card-pe">
-                <div class="metric-badge">📉</div>
-                <div class="metric-label">PE SPREAD</div>
-                <div class="metric-value val-pe">{pe_val:+.1f}</div>
-                <div class="metric-sub">{sensex_underlying} PE − {nifty_underlying} PE &times;{multiplier} &nbsp; {delta_html(pe_delta)}</div>
-            </div>
-            <div class="metric-card card-diff">
-                <div class="metric-badge">⚖️</div>
-                <div class="metric-label">4 LEG TOTAL</div>
-                <div class="metric-value val-diff">{diff_val:+.1f}</div>
-                <div class="metric-sub">CE + PE combined &nbsp; {delta_html(diff_delta)}</div>
-            </div>
-            <div class="metric-card card-time">
-                <div class="metric-badge">🔢</div>
-                <div class="metric-label">SYNTHETIC FUT - MULTIPLIER</div>
-                <div class="metric-value val-time">{synth_val}</div>
-                <div class="metric-sub">{'LIVE' if is_today else 'HISTORICAL'} &nbsp;·&nbsp; {updated}</div>
-            </div>
+            {f'''<div class="metric-card card-ce"><div class="metric-badge">📈</div><div class="metric-label">CE SPREAD</div><div class="metric-value val-ce">{ce_val:+.1f}</div><div class="metric-sub">{sensex_underlying} CE − {nifty_underlying} CE &times;{multiplier} &nbsp; {delta_html(ce_delta)}</div></div>''' if has_ce else ''}
+            {f'''<div class="metric-card card-pe"><div class="metric-badge">📉</div><div class="metric-label">PE SPREAD</div><div class="metric-value val-pe">{pe_val:+.1f}</div><div class="metric-sub">{sensex_underlying} PE − {nifty_underlying} PE &times;{multiplier} &nbsp; {delta_html(pe_delta)}</div></div>''' if has_pe else ''}
+            {f'''<div class="metric-card card-diff"><div class="metric-badge">⚖️</div><div class="metric-label">4 LEG TOTAL</div><div class="metric-value val-diff">{diff_val:+.1f}</div><div class="metric-sub">CE + PE combined &nbsp; {delta_html(diff_delta)}</div></div>''' if has_ce and has_pe else ''}
+            {f'''<div class="metric-card card-time"><div class="metric-badge">🔢</div><div class="metric-label">SYNTHETIC FUT - MULTIPLIER</div><div class="metric-value val-time">{synth_val}</div><div class="metric-sub">{'LIVE' if is_today else 'HISTORICAL'} &nbsp;·&nbsp; {updated}</div></div>''' if has_ce and has_pe else ''}
         </div>
         """, unsafe_allow_html=True)
 
         has_synth = "synth_ratio" in df.columns and df["synth_ratio"].notna().any()
 
         # Determine rows
-        n_rows = 1 + int(show_diff) + int(has_synth)
+        show_diff_active = show_diff and has_ce and has_pe
+        n_rows = 1 + int(show_diff_active) + int(has_synth)
         if n_rows == 3:
             row_heights = [0.55, 0.25, 0.20]
         elif n_rows == 2:
@@ -1500,14 +1500,16 @@ with tab1:
             vertical_spacing=0.04
         )
 
-        diff_row  = 2 if show_diff else None
-        synth_row = (3 if show_diff else 2) if has_synth else None
+        diff_row  = 2 if show_diff_active else None
+        synth_row = (3 if show_diff_active else 2) if has_synth else None
 
-        fig.add_trace(go.Scatter(x=df.index, y=df["ce_spread"], name="CE Spread", line=dict(color="#44ff88", width=2), hovertemplate="%{x|%H:%M}<br>CE: %{y:.2f}<extra></extra>"), row=1, col=1)
-        fig.add_trace(go.Scatter(x=df.index, y=df["pe_spread"], name="PE Spread", line=dict(color="#ff4444", width=2), hovertemplate="%{x|%H:%M}<br>PE: %{y:.2f}<extra></extra>"), row=1, col=1)
+        if has_ce:
+            fig.add_trace(go.Scatter(x=df.index, y=df["ce_spread"], name="CE Spread", line=dict(color="#44ff88", width=2), hovertemplate="%{x|%H:%M}<br>CE: %{y:.2f}<extra></extra>"), row=1, col=1)
+        if has_pe:
+            fig.add_trace(go.Scatter(x=df.index, y=df["pe_spread"], name="PE Spread", line=dict(color="#ff4444", width=2), hovertemplate="%{x|%H:%M}<br>PE: %{y:.2f}<extra></extra>"), row=1, col=1)
         fig.add_hline(y=0, line_dash="dash", line_color="#444", row=1, col=1)
 
-        if show_diff:
+        if show_diff_active:
             fig.add_trace(go.Scatter(x=df.index, y=df["diff"], name="4 Leg", line=dict(color="#ffaa00", width=2), hovertemplate="%{x|%H:%M}<br>4 Leg: %{y:.2f}<extra></extra>"), row=diff_row, col=1)
             fig.add_hline(y=0, line_dash="dash", line_color="#444", row=diff_row, col=1)
             diff_high = df["diff"].max()
@@ -1550,7 +1552,7 @@ with tab1:
             yaxis=dict(gridcolor=T["grid"], title="Spread (₹)", tickfont=dict(size=10)),
             hoverlabel=dict(bgcolor=T["card"], bordercolor=T["card_bdr"], font=dict(color=T["text"])),
         )
-        if show_diff:
+        if show_diff_active:
             fig.update_yaxes(gridcolor=T["grid"], title_text="4 Leg", tickfont=dict(size=10), row=diff_row, col=1)
             fig.update_xaxes(gridcolor=T["grid"], tickfont=dict(size=10), row=diff_row, col=1)
 
@@ -1566,392 +1568,6 @@ with tab1:
 
 
     # ─────────────────────────────────────────────
-
-# ─────────────────────────────────────────────
-# TAB 3 — IV ANALYSIS
-# ─────────────────────────────────────────────
-
-with tab3:
-    SENSEX_LOT = 20
-    NIFTY_LOT  = 65
-
-    def bs_price(S, K, T, r, sigma, opt):
-        import math
-        if T <= 0 or sigma <= 0:
-            return max(0.0, S - K) if opt == "CE" else max(0.0, K - S)
-        d1 = (math.log(S / K) + (r + 0.5 * sigma**2) * T) / (sigma * math.sqrt(T))
-        d2 = d1 - sigma * math.sqrt(T)
-        from scipy.stats import norm
-        if opt == "CE":
-            return S * norm.cdf(d1) - K * math.exp(-r * T) * norm.cdf(d2)
-        else:
-            return K * math.exp(-r * T) * norm.cdf(-d2) - S * norm.cdf(-d1)
-
-    def calc_iv(mkt_price, S, K, T, r, opt):
-        from scipy.optimize import brentq
-        if T <= 0 or S <= 0 or K <= 0 or mkt_price <= 0:
-            return float("nan")
-        try:
-            return brentq(lambda sig: bs_price(S, K, T, r, sig, opt) - mkt_price,
-                          1e-6, 20.0, xtol=1e-6, maxiter=200) * 100
-        except Exception:
-            return float("nan")
-
-    def expiry_to_date(s):
-        import calendar as _cal
-        s = s.strip().upper()
-        MONTHS = {m:i+1 for i,m in enumerate(["JAN","FEB","MAR","APR","MAY","JUN","JUL","AUG","SEP","OCT","NOV","DEC"])}
-        # Monthly format: YYMON e.g. 26MAR
-        if any(c.isalpha() for c in s):
-            yy  = int(s[:2])
-            mon = s[2:5]
-            mm  = MONTHS.get(mon, 3)
-            dd  = _cal.monthrange(2000+yy, mm)[1]
-            return date(2000+yy, mm, dd)
-        # Weekly 5-char: YYM DD e.g. 26416 (Apr 16) or 26325 (Mar 25)
-        if len(s) == 5:
-            yy = int(s[0:2])
-            mm = int(s[2])
-            dd = int(s[3:5])
-            return date(2000+yy, mm, dd)
-        # Weekly 6-char: YYMMDD e.g. 260325
-        return date(2000 + int(s[0:2]), int(s[2:4]), int(s[4:6]))
-
-    def round_to(val, base):
-        return int(base * round(float(val) / base))
-
-    # ── Controls ──
-    st.markdown("<div style='font-size:10px;font-weight:700;letter-spacing:1.5px;text-transform:uppercase;color:#64748b;margin-bottom:4px;'>⚙ IV Settings</div>", unsafe_allow_html=True)
-    iv_r0 = st.columns([1.2, 1, 1, 1, 1, 1, 1, 1.5])
-    with iv_r0[0]: iv_date      = st.date_input("Date",          value=default_date,           key="iv_date")
-    with iv_r0[1]: iv_interval  = st.selectbox("Interval (min)", [1,3,5,10,15,30,60], index=2, key="iv_interval")
-    _iv_sx_opts = get_expiries_for("BSE", "SENSEX")
-    _iv_nf_opts = get_expiries_for("NSE", "NIFTY")
-    with iv_r0[2]: sx_iv_expiry = expiry_selectbox("Sensex Expiry", _iv_sx_opts, "iv_sx_man", "iv_sx_sel", "260312")
-    with iv_r0[3]: nf_iv_expiry = expiry_selectbox("Nifty Expiry",  _iv_nf_opts, "iv_nf_man", "iv_nf_sel", "260310")
-    with iv_r0[4]: iv_rate      = st.number_input("Risk-Free %", value=6.5, step=0.1,          key="iv_rate")
-    with iv_r0[5]: iv_auto      = st.checkbox("Auto Refresh", value=True,                      key="iv_auto_ref")
-    with iv_r0[6]: iv_ref_secs  = st.slider("Refresh (sec)", 5, 60, 15,                        key="iv_ref_sec")
-    with iv_r0[7]: iv_fetch     = st.button("⟳  FETCH IV DATA", type="primary", use_container_width=True, key="iv_fetch")
-
-    iv_date_str = iv_date.strftime("%Y-%m-%d")
-    iv_mult = st.session_state.get("iv_synth_mult", None)
-
-    if iv_mult:
-        st.markdown(f"<div style='font-size:11px;color:#64748b;margin:2px 0 8px 0;'>Synthetic Fut - Multiplier: <b>{iv_mult:.4f}</b> &nbsp;|&nbsp; Sensex lot: <b>{SENSEX_LOT}</b> &nbsp;|&nbsp; Nifty lot: <b>{NIFTY_LOT}</b></div>", unsafe_allow_html=True)
-    else:
-        st.markdown(f"<div style='font-size:11px;color:#64748b;margin:2px 0 8px 0;'>Synthetic Fut - Multiplier: <i>fetched on load</i> &nbsp;|&nbsp; Sensex lot: <b>{SENSEX_LOT}</b> &nbsp;|&nbsp; Nifty lot: <b>{NIFTY_LOT}</b></div>", unsafe_allow_html=True)
-
-    if iv_fetch or st.session_state.pop("_iv_rerun", False):
-        fyers = get_fyers_client()
-        if fyers is None:
-            st.error("Not connected to Fyers.")
-        else:
-            with st.spinner("Fetching spot & option data for IV..."):
-                df_sx_s = fetch_candles(fyers, "BSE:SENSEX-INDEX",  iv_interval, iv_date_str)
-                if df_sx_s.empty:
-                    df_sx_s = fetch_candles(fyers, "BSE:SENSEX", iv_interval, iv_date_str)
-                df_nf_s = fetch_candles(fyers, "NSE:NIFTY50-INDEX", iv_interval, iv_date_str)
-                if df_nf_s.empty:
-                    df_nf_s = fetch_candles(fyers, "NSE:NIFTY50", iv_interval, iv_date_str)
-
-            if df_sx_s.empty or df_nf_s.empty:
-                st.error("⚠️ Could not fetch spot prices.")
-            else:
-                df_sx_s = df_sx_s[~df_sx_s.index.duplicated(keep="last")]
-                df_nf_s = df_nf_s[~df_nf_s.index.duplicated(keep="last")]
-
-                last_sx = df_sx_s["close"].iloc[-1]
-                last_nf = df_nf_s["close"].iloc[-1]
-
-                # Compute Synthetic Fut - Multiplier from spot prices
-                # synth_ratio = synth_sensex / synth_nifty ≈ spot_sensex / spot_nifty (no options here)
-                # Use per-minute ratio series, take last value
-                common_ts = df_sx_s.index.intersection(df_nf_s.index)
-                synth_mult_series = df_sx_s["close"].reindex(common_ts) / df_nf_s["close"].reindex(common_ts)
-                iv_mult = round(float(synth_mult_series.dropna().iloc[-1]), 4)
-                st.session_state["iv_synth_mult"] = iv_mult
-
-                # ── Dynamic ATM: compute per-minute strikes ──
-                # Graph 1 = ATM strike, Graph 2 = ATM + 500
-                sx_prices = df_sx_s["close"].reindex(common_ts)
-
-                # ATM = nearest 500 (rounded, not floor)
-                # Graph 1 = ATM strike, Graph 2 = ATM + 500
-                def atm_nearest(s):
-                    return int(round(float(s) / 500) * 500)
-
-                lo_sx_series = sx_prices.apply(atm_nearest)          # per-minute ATM
-                hi_sx_series = lo_sx_series.apply(lambda k: k + 500) # per-minute ATM+500
-                lo_nf_series = (lo_sx_series / synth_mult_series.reindex(lo_sx_series.index).ffill()).apply(lambda k: round_to(k, 50))
-                hi_nf_series = (hi_sx_series / synth_mult_series.reindex(hi_sx_series.index).ffill()).apply(lambda k: round_to(k, 50))
-
-                # All unique strikes needed
-                uniq_sx_lo = sorted(lo_sx_series.unique())
-                uniq_sx_hi = sorted(hi_sx_series.unique())
-                uniq_nf_lo = sorted(lo_nf_series.unique())
-                uniq_nf_hi = sorted(hi_nf_series.unique())
-
-                # Fetch all unique option series
-                all_syms = {}
-                for k in uniq_sx_lo:
-                    all_syms[f"sx_lo_CE_{k}"] = build_symbol("BSE","SENSEX", sx_iv_expiry,"C", int(k))
-                    all_syms[f"sx_lo_PE_{k}"] = build_symbol("BSE","SENSEX", sx_iv_expiry,"P", int(k))
-                for k in uniq_sx_hi:
-                    all_syms[f"sx_hi_CE_{k}"] = build_symbol("BSE","SENSEX", sx_iv_expiry,"C", int(k))
-                    all_syms[f"sx_hi_PE_{k}"] = build_symbol("BSE","SENSEX", sx_iv_expiry,"P", int(k))
-                for k in uniq_nf_lo:
-                    all_syms[f"nf_lo_CE_{k}"] = build_symbol("NSE","NIFTY",  nf_iv_expiry,"C", int(k))
-                    all_syms[f"nf_lo_PE_{k}"] = build_symbol("NSE","NIFTY",  nf_iv_expiry,"P", int(k))
-                for k in uniq_nf_hi:
-                    all_syms[f"nf_hi_CE_{k}"] = build_symbol("NSE","NIFTY",  nf_iv_expiry,"C", int(k))
-                    all_syms[f"nf_hi_PE_{k}"] = build_symbol("NSE","NIFTY",  nf_iv_expiry,"P", int(k))
-
-                with st.spinner(f"Fetching {len(all_syms)} option series (dynamic ATM)..."):
-                    fetched = {}
-                    for key, sym in all_syms.items():
-                        df_o = fetch_candles(fyers, sym, iv_interval, iv_date_str)
-                        fetched[key] = df_o[~df_o.index.duplicated(keep="last")] if not df_o.empty else df_o
-
-                # ── Compute IV per minute using that minute's ATM strike ──
-                r = iv_rate / 100
-                exp_sx = expiry_to_date(sx_iv_expiry)
-                exp_nf = expiry_to_date(nf_iv_expiry)
-
-                def dynamic_iv_series(spot_df, strike_series, fetched_dict, prefix, expiry_dt, opt_type):
-                    """Build IV series where strike can change each minute."""
-                    out_iv     = {}
-                    out_strike = {}
-                    valid_ts   = spot_df.index.intersection(strike_series.index)
-                    for ts in valid_ts:
-                        S       = spot_df.loc[ts, "close"]
-                        K       = int(strike_series.loc[ts])
-                        opt_key = f"{prefix}_{K}"
-                        df_o    = fetched_dict.get(opt_key)
-                        if df_o is None or df_o.empty or ts not in df_o.index: continue
-                        price   = df_o.loc[ts, "close"]
-                        T       = max((expiry_dt - ts.date()).days / 365, 1/365)
-                        out_iv[ts]     = calc_iv(price, S, K, T, r, opt_type)
-                        out_strike[ts] = K
-                    return pd.Series(out_iv, dtype=float), pd.Series(out_strike, dtype=float)
-
-                iv_sx_lo_CE, sk_sx_lo_CE = dynamic_iv_series(df_sx_s, lo_sx_series, fetched, "sx_lo_CE", exp_sx, "CE")
-                iv_sx_lo_PE, sk_sx_lo_PE = dynamic_iv_series(df_sx_s, lo_sx_series, fetched, "sx_lo_PE", exp_sx, "PE")
-                iv_nf_lo_CE, sk_nf_lo_CE = dynamic_iv_series(df_nf_s, lo_nf_series, fetched, "nf_lo_CE", exp_nf, "CE")
-                iv_nf_lo_PE, sk_nf_lo_PE = dynamic_iv_series(df_nf_s, lo_nf_series, fetched, "nf_lo_PE", exp_nf, "PE")
-                iv_sx_hi_CE, sk_sx_hi_CE = dynamic_iv_series(df_sx_s, hi_sx_series, fetched, "sx_hi_CE", exp_sx, "CE")
-                iv_sx_hi_PE, sk_sx_hi_PE = dynamic_iv_series(df_sx_s, hi_sx_series, fetched, "sx_hi_PE", exp_sx, "PE")
-                iv_nf_hi_CE, sk_nf_hi_CE = dynamic_iv_series(df_nf_s, hi_nf_series, fetched, "nf_hi_CE", exp_nf, "CE")
-                iv_nf_hi_PE, sk_nf_hi_PE = dynamic_iv_series(df_nf_s, hi_nf_series, fetched, "nf_hi_PE", exp_nf, "PE")
-
-                # Strike-change timestamps — debounced (strike must hold for 3+ candles)
-                def strike_changes(sk_series, min_candles=3):
-                    """Only mark a strike change if new strike persists min_candles."""
-                    if sk_series.empty:
-                        return []
-                    items = list(sk_series.items())
-                    changes = []
-                    prev_k = items[0][1]
-                    run_k, run_start, run_len = items[0][1], items[0][0], 1
-                    confirmed_k = prev_k
-                    for ts, k in items[1:]:
-                        if k == run_k:
-                            run_len += 1
-                            if run_len == min_candles and run_k != confirmed_k:
-                                changes.append((run_start, int(run_k)))
-                                confirmed_k = run_k
-                        else:
-                            run_k, run_start, run_len = k, ts, 1
-                    return changes
-
-                iv_res = {
-                    "sx_lo_CE": iv_sx_lo_CE, "sx_lo_PE": iv_sx_lo_PE,
-                    "nf_lo_CE": iv_nf_lo_CE, "nf_lo_PE": iv_nf_lo_PE,
-                    "sx_hi_CE": iv_sx_hi_CE, "sx_hi_PE": iv_sx_hi_PE,
-                    "nf_hi_CE": iv_nf_hi_CE, "nf_hi_PE": iv_nf_hi_PE,
-                }
-                iv_changes = {
-                    "lo_sx": strike_changes(sk_sx_lo_CE),
-                    "lo_nf": strike_changes(sk_nf_lo_CE),
-                    "hi_sx": strike_changes(sk_sx_hi_CE),
-                    "hi_nf": strike_changes(sk_nf_hi_CE),
-                }
-
-                iv_sk = {
-                    "sx_lo_CE": sk_sx_lo_CE, "sx_lo_PE": sk_sx_lo_PE,
-                    "nf_lo_CE": sk_nf_lo_CE, "nf_lo_PE": sk_nf_lo_PE,
-                    "sx_hi_CE": sk_sx_hi_CE, "sx_hi_PE": sk_sx_hi_PE,
-                    "nf_hi_CE": sk_nf_hi_CE, "nf_hi_PE": sk_nf_hi_PE,
-                }
-                st.session_state["iv_res"]       = iv_res
-                st.session_state["iv_sk"]        = iv_sk
-                st.session_state["iv_changes"]   = iv_changes
-                st.session_state["iv_lo_sx"]     = int(lo_sx_series.iloc[-1])
-                st.session_state["iv_hi_sx"]     = int(hi_sx_series.iloc[-1])
-                st.session_state["iv_lo_nf"]     = int(lo_nf_series.iloc[-1])
-                st.session_state["iv_hi_nf"]     = int(hi_nf_series.iloc[-1])
-                st.session_state["iv_last_sx"]   = last_sx
-                # Strike ranges used across the day
-                st.session_state["iv_lo_sx_range"] = sorted(lo_sx_series.unique())
-                st.session_state["iv_hi_sx_range"] = sorted(hi_sx_series.unique())
-                st.session_state["iv_lo_nf_range"] = sorted(lo_nf_series.unique())
-                st.session_state["iv_hi_nf_range"] = sorted(hi_nf_series.unique())
-
-    # ── Render ──
-    if "iv_res" in st.session_state:
-        iv_res       = st.session_state["iv_res"]
-        iv_sk        = st.session_state.get("iv_sk", {})
-        iv_changes   = st.session_state.get("iv_changes", {})
-        lo_sx        = st.session_state["iv_lo_sx"]; hi_sx  = st.session_state["iv_hi_sx"]
-        lo_nf        = st.session_state["iv_lo_nf"]; hi_nf  = st.session_state["iv_hi_nf"]
-        last_sx      = st.session_state.get("iv_last_sx", 0)
-        lo_sx_range  = st.session_state.get("iv_lo_sx_range", [lo_sx])
-        hi_sx_range  = st.session_state.get("iv_hi_sx_range", [hi_sx])
-        lo_nf_range  = st.session_state.get("iv_lo_nf_range", [lo_nf])
-        hi_nf_range  = st.session_state.get("iv_hi_nf_range", [hi_nf])
-
-        def range_label(strikes):
-            if len(strikes) == 1: return str(strikes[0])
-            return f"{min(strikes)}–{max(strikes)}"
-
-        st.markdown(f"""<div style='font-size:12px;color:#64748b;background:#f1f5f9;
-            border-radius:6px;padding:8px 12px;margin:4px 0 10px 0;font-family:monospace;'>
-            Sensex spot: <b>{last_sx:.0f}</b> &nbsp;→&nbsp;
-            Graph 1: Sensex <b>{lo_sx}</b> / Nifty <b>{lo_nf}</b>
-            &nbsp;|&nbsp;
-            Graph 2: Sensex <b>{hi_sx}</b> / Nifty <b>{hi_nf}</b>
-        </div>""", unsafe_allow_html=True)
-
-        COLORS = {"sx_CE":"#34d399","sx_PE":"#f87171","nf_CE":"#059669","nf_PE":"#dc2626"}
-
-        def card(label, series, color, lot):
-            if series is not None and not series.dropna().empty:
-                val = series.dropna().iloc[-1]
-                return f"""<div style='background:#fff;border:1px solid #e2e8f0;border-top:3px solid {color};
-                    border-radius:8px;padding:10px 12px;'>
-                    <div style='font-size:9px;font-weight:700;letter-spacing:1px;color:#94a3b8;text-transform:uppercase;'>{label}</div>
-                    <div style='font-size:22px;font-weight:800;color:{color};margin:4px 0 2px 0;'>{val:.1f}%</div>
-                    <div style='font-size:11px;color:#64748b;'>Lot: {lot}</div></div>"""
-            return f"""<div style='background:#fff;border:1px solid #e2e8f0;border-top:3px solid {color};
-                border-radius:8px;padding:10px 12px;'>
-                <div style='font-size:9px;color:#94a3b8;text-transform:uppercase;'>{label}</div>
-                <div style='font-size:16px;color:#cbd5e1;'>No data</div></div>"""
-
-        def iv_chart(pfx, sx_k, nf_k, title, chg_sx=None, chg_nf=None):
-            fig = go.Figure()
-            nfx = pfx.replace("sx","nf")
-            entries = [
-                (f"{pfx}_CE", "Sensex CE", COLORS["sx_CE"], 2),
-                (f"{pfx}_PE", "Sensex PE", COLORS["sx_PE"], 1.5),
-                (f"{nfx}_CE", "Nifty CE",  COLORS["nf_CE"], 2),
-                (f"{nfx}_PE", "Nifty PE",  COLORS["nf_PE"], 1.5),
-            ]
-            for key, name, color, width in entries:
-                s  = iv_res.get(key, pd.Series(dtype=float)).dropna()
-                sk = iv_sk.get(key, pd.Series(dtype=float))
-                if not s.empty:
-                    sk_aligned = sk.reindex(s.index).ffill().fillna(0).astype(int)
-                    hover_text = [f"Strike: {k}<br>IV: {iv:.2f}%"
-                                  for iv, k in zip(s.values, sk_aligned.values)]
-                    latest_iv  = s.iloc[-1]
-                    latest_sk  = int(sk_aligned.iloc[-1]) if not sk_aligned.empty else sx_k
-                    fig.add_trace(go.Scatter(
-                        x=s.index, y=s.values,
-                        name=f"{name} (K:{latest_sk} · {latest_iv:.1f}%)",
-                        line=dict(color=color, width=width),
-                        text=hover_text,
-                        hovertemplate="%{text}<extra>" + name + "</extra>",
-                    ))
-
-            # Strike-change vertical lines — Sensex (orange) and Nifty (purple)
-            for ts, new_k in (chg_sx or []):
-                fig.add_shape(type="line", x0=str(ts), x1=str(ts), y0=0, y1=1,
-                    xref="x", yref="paper",
-                    line=dict(color="#f97316", width=1.5, dash="dash"))
-                fig.add_annotation(x=str(ts), y=1, xref="x", yref="paper",
-                    text=f"SX→{new_k}", showarrow=False, yanchor="bottom",
-                    font=dict(color="#f97316", size=9), bgcolor="rgba(255,255,255,0.7)")
-            for ts, new_k in (chg_nf or []):
-                fig.add_shape(type="line", x0=str(ts), x1=str(ts), y0=0, y1=1,
-                    xref="x", yref="paper",
-                    line=dict(color="#a855f7", width=1.5, dash="dot"))
-                fig.add_annotation(x=str(ts), y=0, xref="x", yref="paper",
-                    text=f"NF→{new_k}", showarrow=False, yanchor="top",
-                    font=dict(color="#a855f7", size=9), bgcolor="rgba(255,255,255,0.7)")
-
-            fig.update_layout(
-                title=dict(text=title, font=dict(size=12, color="#64748b"), x=0),
-                height=400, plot_bgcolor="#f8fafc", paper_bgcolor="#f8fafc",
-                font=dict(color="#334155"), hovermode="x unified",
-                margin=dict(l=10, r=10, t=40, b=10),
-                legend=dict(bgcolor="#fff", bordercolor="#e2e8f0", borderwidth=1,
-                    orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
-                xaxis=dict(gridcolor="#e2e8f0", tickfont=dict(size=10),
-                    showspikes=True, spikemode="across", spikecolor="#94a3b8", spikethickness=1),
-                yaxis=dict(gridcolor="#e2e8f0", title="IV %", tickfont=dict(size=10),
-                    showspikes=True, spikemode="across", spikecolor="#94a3b8", spikethickness=1),
-                hoverlabel=dict(bgcolor="#fff", bordercolor="#e2e8f0"),
-            )
-            return fig
-
-        # Graph 1
-        st.markdown(f"<div style='font-size:12px;font-weight:700;color:#64748b;margin:10px 0 6px 0;'>📉 Graph 1 — Sensex ATM &nbsp;<span style='color:#f87171'>{range_label(lo_sx_range)}</span> &nbsp;/ Nifty <span style='color:#60a5fa'>{range_label(lo_nf_range)}</span> &nbsp;<span style='font-weight:400;font-size:11px;'>(dynamic ATM · closing: {lo_sx}/{lo_nf})</span></div>", unsafe_allow_html=True)
-        c1,c2,c3,c4 = st.columns(4)
-        c1.markdown(card(f"Sensex ATM CE IV ({range_label(lo_sx_range)})", iv_res.get("sx_lo_CE"), COLORS["sx_CE"], SENSEX_LOT), unsafe_allow_html=True)
-        c2.markdown(card(f"Sensex ATM PE IV ({range_label(lo_sx_range)})", iv_res.get("sx_lo_PE"), COLORS["sx_PE"], SENSEX_LOT), unsafe_allow_html=True)
-        c3.markdown(card(f"Nifty ATM CE IV ({range_label(lo_nf_range)})",  iv_res.get("nf_lo_CE"), COLORS["nf_CE"], NIFTY_LOT),  unsafe_allow_html=True)
-        c4.markdown(card(f"Nifty ATM PE IV ({range_label(lo_nf_range)})",  iv_res.get("nf_lo_PE"), COLORS["nf_PE"], NIFTY_LOT),  unsafe_allow_html=True)
-        st.plotly_chart(iv_chart("sx_lo", lo_sx, lo_nf, f"IV % — Sensex ATM {range_label(lo_sx_range)} & Nifty ATM {range_label(lo_nf_range)}", iv_changes.get("lo_sx"), iv_changes.get("lo_nf")), use_container_width=True)
-
-        # ── IV Differential Charts ──
-        def diff_chart(ce_sx_key, ce_nf_key, pe_sx_key, pe_nf_key, title):
-            fig = go.Figure()
-            ce_sx = iv_res.get(ce_sx_key, pd.Series(dtype=float)).dropna()
-            ce_nf = iv_res.get(ce_nf_key, pd.Series(dtype=float)).dropna()
-            pe_sx = iv_res.get(pe_sx_key, pd.Series(dtype=float)).dropna()
-            pe_nf = iv_res.get(pe_nf_key, pd.Series(dtype=float)).dropna()
-            # CE diff
-            common_ce = ce_sx.index.intersection(ce_nf.index)
-            if len(common_ce) > 0:
-                ce_diff = ce_sx.reindex(common_ce) - ce_nf.reindex(common_ce)
-                fig.add_trace(go.Scatter(x=ce_diff.index, y=ce_diff.values,
-                    name=f"CE Diff (last: {ce_diff.iloc[-1]:.1f}%)",
-                    line=dict(color="#059669", width=2),
-                    hovertemplate="CE Diff: %{y:.2f}%<extra></extra>"))
-            # PE diff
-            common_pe = pe_sx.index.intersection(pe_nf.index)
-            if len(common_pe) > 0:
-                pe_diff = pe_sx.reindex(common_pe) - pe_nf.reindex(common_pe)
-                fig.add_trace(go.Scatter(x=pe_diff.index, y=pe_diff.values,
-                    name=f"PE Diff (last: {pe_diff.iloc[-1]:.1f}%)",
-                    line=dict(color="#dc2626", width=2),
-                    hovertemplate="PE Diff: %{y:.2f}%<extra></extra>"))
-            fig.add_hline(y=0, line_dash="dash", line_color="#94a3b8", line_width=1)
-            fig.update_layout(
-                title=dict(text=title, font=dict(size=12, color="#64748b"), x=0),
-                height=320, plot_bgcolor="#f8fafc", paper_bgcolor="#f8fafc",
-                font=dict(color="#334155"), hovermode="x unified",
-                margin=dict(l=10, r=10, t=40, b=10),
-                legend=dict(bgcolor="#fff", bordercolor="#e2e8f0", borderwidth=1,
-                    orientation="h", yanchor="bottom", y=1.02, xanchor="right", x=1),
-                xaxis=dict(gridcolor="#e2e8f0", tickfont=dict(size=10),
-                    showspikes=True, spikemode="across", spikecolor="#94a3b8", spikethickness=1),
-                yaxis=dict(gridcolor="#e2e8f0", title="IV Diff %", tickfont=dict(size=10),
-                    showspikes=True, spikemode="across", spikecolor="#94a3b8", spikethickness=1),
-                hoverlabel=dict(bgcolor="#fff", bordercolor="#e2e8f0"),
-            )
-            return fig
-
-        st.markdown("<div style='font-size:12px;font-weight:700;color:#64748b;margin:16px 0 6px 0;'>📊 IV Differential — Sensex IV − Nifty IV (ATM)</div>", unsafe_allow_html=True)
-        st.plotly_chart(diff_chart("sx_lo_CE","nf_lo_CE","sx_lo_PE","nf_lo_PE", "Sensex CE IV − Nifty CE IV  &  Sensex PE IV − Nifty PE IV"), use_container_width=True)
-
-        # ── Auto Refresh — DEFERRED (was halting Tab 5 from rendering) ──
-        if iv_auto and iv_date_str == date.today().strftime("%Y-%m-%d"):
-            st.session_state["_iv_rerun"] = True
-            st.session_state["_iv_rerun_pending"] = True
-
-    else:
-        st.info("👆 Set expiry dates above and click **Fetch IV Data**.")
 
 # AUTO REFRESH — DEFERRED
 # ─────────────────────────────────────────────
@@ -2051,7 +1667,7 @@ with tab5:
     mcx_r0 = st.columns([1.1, 0.9, 0.9, 0.9, 1.0, 1.4])
     with mcx_r0[0]: mcx_date     = st.date_input("Date",          value=default_date,            key="mcx_date")
     with mcx_r0[1]: mcx_interval = st.selectbox("Interval (min)", [1, 3, 5, 10, 15, 30, 60], index=2, key="mcx_interval")
-    with mcx_r0[2]: mcx_auto     = st.checkbox("Auto Refresh",    value=True,                    key="mcx_auto_ref")
+    with mcx_r0[2]: mcx_auto     = st.checkbox("Auto Refresh",    value=False,                   key="mcx_auto_ref")
     with mcx_r0[3]: mcx_ref_secs = st.slider("Refresh (sec)",     5, 60, REFRESH_SECONDS,        key="mcx_ref_sec")
     with mcx_r0[4]: mcx_pair_mini = st.checkbox(
         "🔗 Pair Mini", value=True, key="mcx_pair_mini",
@@ -2445,7 +2061,6 @@ with tab5:
 
 _any_refresh = (
     st.session_state.pop("_main_rerun_pending", False)
-    or st.session_state.pop("_iv_rerun_pending", False)
     or st.session_state.pop("_mcx_rerun_pending", False)
 )
 if _any_refresh:
@@ -2456,7 +2071,7 @@ if _any_refresh:
     except Exception:
         time.sleep(5)
     try:
-        st.session_state.df = fetch_live_data()
+        st.session_state.df = fetch_live_data(fetch_ce, fetch_pe)
     except Exception:
         pass
     st.rerun()
