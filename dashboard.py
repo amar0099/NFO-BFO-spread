@@ -776,7 +776,7 @@ st.markdown(f"""
     
     button[data-testid="collapsedControl"] {{ display: none !important; }}
     
-    section[data-testid="stSidebar"] {{ min-width: 380px !important; max-width: 380px !important; }}
+    section[data-testid="stSidebar"] {{ width: min(380px, 88vw) !important; min-width: min(380px, 88vw) !important; max-width: 88vw !important; }}
     div[data-baseweb="popover"] {{ left: 0 !important; right: auto !important; }}
     div[data-baseweb="calendar"] {{ left: 0 !important; right: auto !important; }}
     
@@ -784,6 +784,28 @@ st.markdown(f"""
     header[data-testid="stHeader"] {{ background: transparent !important; }}
     header[data-testid="stHeader"] > * {{ display: none !important; }}
     header[data-testid="stHeader"] {{ height: 0 !important; min-height: 0 !important; }}
+
+    /* Responsive layout */
+    .block-container {{ width: 100% !important; max-width: 100% !important; padding-left: clamp(0.75rem, 2.5vw, 2rem) !important; padding-right: clamp(0.75rem, 2.5vw, 2rem) !important; }}
+    .stPlotlyChart, .stDataFrame, [data-testid="stTable"] {{ max-width: 100% !important; }}
+    @media (max-width: 900px) {{
+        .top-nav {{ padding: 12px 16px; gap: 12px; }}
+        .metrics-grid {{ grid-template-columns: repeat(2, minmax(0, 1fr)); }}
+        [data-testid="stHorizontalBlock"] {{ flex-wrap: wrap !important; gap: 0.5rem 0.75rem !important; }}
+        [data-testid="stHorizontalBlock"] > [data-testid="column"] {{ flex: 1 1 calc(50% - 0.75rem) !important; min-width: min(100%, 220px) !important; }}
+    }}
+    @media (max-width: 560px) {{
+        .top-nav {{ align-items: flex-start; flex-direction: column; padding: 12px; margin-bottom: 12px; }}
+        .nav-title {{ font-size: 15px; }}
+        .nav-subtitle {{ font-size: 10px; }}
+        .nav-pills {{ flex-wrap: wrap; }}
+        .nav-pill {{ padding: 4px 9px; font-size: 10px; }}
+        .metrics-grid {{ grid-template-columns: minmax(0, 1fr); gap: 8px; }}
+        .metric-card {{ padding: 14px 16px; }}
+        .metric-value {{ font-size: 24px; }}
+        [data-testid="stHorizontalBlock"] > [data-testid="column"] {{ flex: 1 1 100% !important; min-width: 100% !important; }}
+        [data-testid="stTabs"] [role="tab"] {{ padding: 0.4rem 0.55rem; font-size: 0.8rem; }}
+    }}
 </style>
 """, unsafe_allow_html=True)
 
