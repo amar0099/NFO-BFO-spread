@@ -1698,6 +1698,10 @@ with tab5:
     )
     with mcx_r0[5]: mcx_fetch_btn = st.button("⟳  FETCH MCX DATA", use_container_width=True, type="primary", key="mcx_fetch_btn")
 
+    mcx_side_cols = st.columns([1, 1, 6])
+    with mcx_side_cols[0]: mcx_fetch_ce = st.checkbox("Fetch CE", value=True, key="mcx_fetch_ce")
+    with mcx_side_cols[1]: mcx_fetch_pe = st.checkbox("Fetch PE", value=True, key="mcx_fetch_pe")
+
     mcx_date_str = mcx_date.strftime("%Y-%m-%d")
 
     # ── Leg configuration row — exchange fixed to MCX for both legs ──
@@ -1835,7 +1839,10 @@ with tab5:
     _l1_pe_exp_ok = bool(mcx_l1_pe_exp and mcx_l1_pe_exp.strip())
     _l2_ce_exp_ok = bool(mcx_l2_ce_exp and mcx_l2_ce_exp.strip())
     _l2_pe_exp_ok = bool(mcx_l2_pe_exp and mcx_l2_pe_exp.strip())
-    _all_exp_ok   = _l1_ce_exp_ok and _l1_pe_exp_ok and _l2_ce_exp_ok and _l2_pe_exp_ok
+    _all_exp_ok = (
+        (not mcx_fetch_ce or (_l1_ce_exp_ok and _l2_ce_exp_ok))
+        and (not mcx_fetch_pe or (_l1_pe_exp_ok and _l2_pe_exp_ok))
+    )
     _mcxlog(f"Expiry selections → L1 CE={mcx_l1_ce_exp!r} PE={mcx_l1_pe_exp!r} | "
             f"L2 CE={mcx_l2_ce_exp!r} PE={mcx_l2_pe_exp!r}")
     _mcxlog(f"All expiries OK? {_all_exp_ok} "
@@ -1862,6 +1869,9 @@ with tab5:
     # ── Fetch on button click ONLY (no auto-fetch on empty) ──
     def _fetch_mcx_data():
         _mcxlog("── FETCH started ──")
+        if not mcx_fetch_ce and not mcx_fetch_pe:
+            st.warning("Select CE, PE, or both before fetching MCX data.")
+            return pd.DataFrame()
         if not _all_exp_ok:
             _mcxlog("ABORT: expiries not all set.")
             st.warning("⚠️ Expiry not set. Please wait for expiry dropdown to populate.")
@@ -1878,41 +1888,36 @@ with tab5:
         _mcxlog(f"Symbols built: {sym_l1_ce} | {sym_l1_pe} | {sym_l2_ce} | {sym_l2_pe}")
         _mcxlog(f"Fetching candles: interval={mcx_interval} date={mcx_date_str}")
         with st.spinner("Fetching MCX option data from Fyers…"):
-            df_l1_ce = fetch_candles(fyers, sym_l1_ce, mcx_interval, mcx_date_str)
-            df_l1_pe = fetch_candles(fyers, sym_l1_pe, mcx_interval, mcx_date_str)
-            df_l2_ce = fetch_candles(fyers, sym_l2_ce, mcx_interval, mcx_date_str)
-            df_l2_pe = fetch_candles(fyers, sym_l2_pe, mcx_interval, mcx_date_str)
+            df_l1_ce = fetch_candles(fyers, sym_l1_ce, mcx_interval, mcx_date_str) if mcx_fetch_ce else pd.DataFrame()
+            df_l1_pe = fetch_candles(fyers, sym_l1_pe, mcx_interval, mcx_date_str) if mcx_fetch_pe else pd.DataFrame()
+            df_l2_ce = fetch_candles(fyers, sym_l2_ce, mcx_interval, mcx_date_str) if mcx_fetch_ce else pd.DataFrame()
+            df_l2_pe = fetch_candles(fyers, sym_l2_pe, mcx_interval, mcx_date_str) if mcx_fetch_pe else pd.DataFrame()
         _mcxlog(f"Rows returned → L1CE={len(df_l1_ce)} L1PE={len(df_l1_pe)} "
                 f"L2CE={len(df_l2_ce)} L2PE={len(df_l2_pe)}")
-        missing = [n for n, d in [
-            (sym_l1_ce, df_l1_ce), (sym_l1_pe, df_l1_pe),
-            (sym_l2_ce, df_l2_ce), (sym_l2_pe, df_l2_pe),
-        ] if d.empty]
+        requested = ([(sym_l1_ce, df_l1_ce), (sym_l2_ce, df_l2_ce)] if mcx_fetch_ce else []) + ([(sym_l1_pe, df_l1_pe), (sym_l2_pe, df_l2_pe)] if mcx_fetch_pe else [])
+        missing = [n for n, d in requested if d.empty]
         if missing:
             _mcxlog(f"ABORT: empty data for {missing}")
             st.warning(f"⚠️ No data returned for: `{'` | `'.join(missing)}`")
             return pd.DataFrame()
-        for _d in [df_l1_ce, df_l1_pe, df_l2_ce, df_l2_pe]:
+        for _d in [d for _, d in requested]:
             _d.drop_duplicates(keep="last", inplace=True)
-        df_l1_ce = df_l1_ce[~df_l1_ce.index.duplicated(keep="last")]
-        df_l1_pe = df_l1_pe[~df_l1_pe.index.duplicated(keep="last")]
-        df_l2_ce = df_l2_ce[~df_l2_ce.index.duplicated(keep="last")]
-        df_l2_pe = df_l2_pe[~df_l2_pe.index.duplicated(keep="last")]
-        common = (df_l1_ce.index
-                  .intersection(df_l1_pe.index)
-                  .intersection(df_l2_ce.index)
-                  .intersection(df_l2_pe.index))
-        _mcxlog(f"Common timestamps across all 4 series: {len(common)}")
+        active_frames = [d for _, d in requested]
+        active_frames = [d[~d.index.duplicated(keep="last")] for d in active_frames]
+        common = active_frames[0].index
+        for frame in active_frames[1:]:
+            common = common.intersection(frame.index)
+        _mcxlog(f"Common timestamps across selected series: {len(common)}")
         if common.empty:
             _mcxlog("ABORT: no overlapping timestamps.")
             st.warning("⚠️ No overlapping timestamps across all 4 series.")
             return pd.DataFrame()
-        out = pd.DataFrame({
-            "l1_ce": df_l1_ce["close"].reindex(common),
-            "l1_pe": df_l1_pe["close"].reindex(common),
-            "l2_ce": df_l2_ce["close"].reindex(common),
-            "l2_pe": df_l2_pe["close"].reindex(common),
-        }).dropna()
+        data = {}
+        if mcx_fetch_ce:
+            data.update({"l1_ce": df_l1_ce["close"].reindex(common), "l2_ce": df_l2_ce["close"].reindex(common)})
+        if mcx_fetch_pe:
+            data.update({"l1_pe": df_l1_pe["close"].reindex(common), "l2_pe": df_l2_pe["close"].reindex(common)})
+        out = pd.DataFrame(data).dropna()
         # Spreads are applied at render-time (so ratio edits redraw instantly).
         _mcxlog(f"SUCCESS: built raw frame with {len(out)} rows (ratios applied at render).")
         return out
@@ -1926,10 +1931,12 @@ with tab5:
 
     # ── Apply ratios at render-time so the chart redraws when CE/PE Ratio changes,
     # without re-hitting the Fyers API.
-    if not df_mcx.empty and {"l1_ce", "l1_pe", "l2_ce", "l2_pe"}.issubset(df_mcx.columns):
+    if not df_mcx.empty:
         df_mcx = df_mcx.copy()
-        df_mcx["ce_spread"] = df_mcx["l1_ce"] - df_mcx["l2_ce"] * mcx_l2_ce_ratio
-        df_mcx["pe_spread"] = df_mcx["l1_pe"] - df_mcx["l2_pe"] * mcx_l2_pe_ratio
+        if {"l1_ce", "l2_ce"}.issubset(df_mcx.columns):
+            df_mcx["ce_spread"] = df_mcx["l1_ce"] - df_mcx["l2_ce"] * mcx_l2_ce_ratio
+        if {"l1_pe", "l2_pe"}.issubset(df_mcx.columns):
+            df_mcx["pe_spread"] = df_mcx["l1_pe"] - df_mcx["l2_pe"] * mcx_l2_pe_ratio
 
     # ── Results ──
     if df_mcx.empty:
@@ -1937,40 +1944,27 @@ with tab5:
             st.info("👆 Select underlyings + strikes above, then click **Fetch MCX Data**.")
     else:
         latest_mcx   = df_mcx.iloc[-1]
-        mcx_ce_val   = latest_mcx["ce_spread"]
-        mcx_pe_val   = latest_mcx["pe_spread"]
+        mcx_has_ce = "ce_spread" in df_mcx.columns
+        mcx_has_pe = "pe_spread" in df_mcx.columns
+        mcx_ce_val   = latest_mcx["ce_spread"] if mcx_has_ce else None
+        mcx_pe_val   = latest_mcx["pe_spread"] if mcx_has_pe else None
         mcx_updated  = df_mcx.index[-1].strftime("%H:%M:%S")
-        mcx_ce_delta = mcx_ce_val - df_mcx["ce_spread"].iloc[-2] if len(df_mcx) > 1 else 0
-        mcx_pe_delta = mcx_pe_val - df_mcx["pe_spread"].iloc[-2] if len(df_mcx) > 1 else 0
+        mcx_ce_delta = mcx_ce_val - df_mcx["ce_spread"].iloc[-2] if mcx_has_ce and len(df_mcx) > 1 else 0
+        mcx_pe_delta = mcx_pe_val - df_mcx["pe_spread"].iloc[-2] if mcx_has_pe and len(df_mcx) > 1 else 0
 
         def _mcx_arrow(v):
             arrow = "▲" if v >= 0 else "▼"
             color = "#f87171" if v >= 0 else "#34d399"
             return f"<span style='color:{color};font-size:11px;font-family:\"Space Mono\",monospace;'>{arrow} {abs(v):.2f}</span>"
 
-        # ── 3-card metrics (CE Spread | PE Spread | Last Update) ──
-        st.markdown(f"""
-        <div class="metrics-grid" style="grid-template-columns:repeat(3,1fr);">
-            <div class="metric-card card-ce">
-                <div class="metric-badge">📈</div>
-                <div class="metric-label">CE SPREAD</div>
-                <div class="metric-value val-ce">{mcx_ce_val:+.2f}</div>
-                <div class="metric-sub">{mcx_l1_under} CE &minus; {mcx_l2_ce_ratio:g}×{mcx_l2_under} CE &nbsp; {_mcx_arrow(mcx_ce_delta)}</div>
-            </div>
-            <div class="metric-card card-pe">
-                <div class="metric-badge">📉</div>
-                <div class="metric-label">PE SPREAD</div>
-                <div class="metric-value val-pe">{mcx_pe_val:+.2f}</div>
-                <div class="metric-sub">{mcx_l1_under} PE &minus; {mcx_l2_pe_ratio:g}×{mcx_l2_under} PE &nbsp; {_mcx_arrow(mcx_pe_delta)}</div>
-            </div>
-            <div class="metric-card card-time">
-                <div class="metric-badge">🕐</div>
-                <div class="metric-label">LAST UPDATE</div>
-                <div class="metric-value val-time">{mcx_updated}</div>
-                <div class="metric-sub">{'LIVE' if mcx_date_str == date.today().strftime('%Y-%m-%d') else 'HISTORICAL'} &nbsp;&middot;&nbsp; {len(df_mcx)} candles</div>
-            </div>
-        </div>
-        """, unsafe_allow_html=True)
+        # ── Metrics show only the side(s) fetched ──
+        _mcx_cards = []
+        if mcx_has_ce:
+            _mcx_cards.append(f'<div class="metric-card card-ce"><div class="metric-badge">📈</div><div class="metric-label">CE SPREAD</div><div class="metric-value val-ce">{mcx_ce_val:+.2f}</div><div class="metric-sub">{mcx_l1_under} CE &minus; {mcx_l2_ce_ratio:g}×{mcx_l2_under} CE &nbsp; {_mcx_arrow(mcx_ce_delta)}</div></div>')
+        if mcx_has_pe:
+            _mcx_cards.append(f'<div class="metric-card card-pe"><div class="metric-badge">📉</div><div class="metric-label">PE SPREAD</div><div class="metric-value val-pe">{mcx_pe_val:+.2f}</div><div class="metric-sub">{mcx_l1_under} PE &minus; {mcx_l2_pe_ratio:g}×{mcx_l2_under} PE &nbsp; {_mcx_arrow(mcx_pe_delta)}</div></div>')
+        _mcx_cards.append(f'<div class="metric-card card-time"><div class="metric-badge">🕐</div><div class="metric-label">LAST UPDATE</div><div class="metric-value val-time">{mcx_updated}</div><div class="metric-sub">{"LIVE" if mcx_date_str == date.today().strftime("%Y-%m-%d") else "HISTORICAL"} &nbsp;&middot;&nbsp; {len(df_mcx)} candles</div></div>')
+        st.markdown(f'<div class="metrics-grid" style="grid-template-columns:repeat({len(_mcx_cards)},minmax(0,1fr));">{"".join(_mcx_cards)}</div>', unsafe_allow_html=True)
 
         # ── Two separate chart sub-tabs ──
         _mcx_ct_ce, _mcx_ct_pe = st.tabs(["📈 CE Spread Chart", "📉 PE Spread Chart"])
@@ -2020,52 +2014,60 @@ with tab5:
         _pe_label = f"{mcx_l1_under} PE − {mcx_l2_pe_ratio:g}×{mcx_l2_under} PE"
 
         with _mcx_ct_ce:
-            fig_ce = go.Figure()
-            fig_ce.add_trace(go.Scatter(
-                x=df_mcx.index, y=df_mcx["ce_spread"],
-                name=_ce_label,
-                line=dict(color="#44ff88", width=2.5),
-                fill="tozeroy", fillcolor="rgba(68,255,136,0.07)",
-                hovertemplate="%{x|%H:%M}<br>CE Spread: %{y:.2f}<extra></extra>",
-            ))
-            _mcx_hlines(fig_ce, df_mcx["ce_spread"], "#44ff88")
-            _mcx_layout(fig_ce, f"MCX CE Spread — {_ce_label}")
-            st.plotly_chart(fig_ce, use_container_width=True)
+            if mcx_has_ce:
+                fig_ce = go.Figure()
+                fig_ce.add_trace(go.Scatter(
+                    x=df_mcx.index, y=df_mcx["ce_spread"],
+                    name=_ce_label,
+                    line=dict(color="#44ff88", width=2.5),
+                    fill="tozeroy", fillcolor="rgba(68,255,136,0.07)",
+                    hovertemplate="%{x|%H:%M}<br>CE Spread: %{y:.2f}<extra></extra>",
+                ))
+                _mcx_hlines(fig_ce, df_mcx["ce_spread"], "#44ff88")
+                _mcx_layout(fig_ce, f"MCX CE Spread — {_ce_label}")
+                st.plotly_chart(fig_ce, use_container_width=True)
 
-            with st.expander("📋 CE Spread Data (last 20 candles)"):
-                _d_ce = pd.DataFrame({
-                    f"L1 {mcx_l1_under} CE ({mcx_l1_ce_exp})":               df_mcx["l1_ce"].astype(float),
-                    f"L2 {mcx_l2_under} CE ({mcx_l2_ce_exp})":                df_mcx["l2_ce"].astype(float),
-                    f"L2×{mcx_l2_ce_ratio:g}":                                (df_mcx["l2_ce"] * mcx_l2_ce_ratio).astype(float),
-                    "CE Spread":                                              df_mcx["ce_spread"].astype(float),
-                }).tail(20).round(2)
-                _d_ce.index = _d_ce.index.strftime("%H:%M")
-                # Avoid pandas Styler — PyArrow on Python 3.14 fails on Styler's
-                # internal display dataframe even when the source columns are unique.
-                st.dataframe(_d_ce, use_container_width=True)
+                with st.expander("📋 CE Spread Data (last 20 candles)"):
+                    _d_ce = pd.DataFrame({
+                        f"L1 {mcx_l1_under} CE ({mcx_l1_ce_exp})":               df_mcx["l1_ce"].astype(float),
+                        f"L2 {mcx_l2_under} CE ({mcx_l2_ce_exp})":                df_mcx["l2_ce"].astype(float),
+                        f"L2×{mcx_l2_ce_ratio:g}":                                (df_mcx["l2_ce"] * mcx_l2_ce_ratio).astype(float),
+                        "CE Spread":                                              df_mcx["ce_spread"].astype(float),
+                    }).tail(20).round(2)
+                    _d_ce.index = _d_ce.index.strftime("%H:%M")
+                    # Avoid pandas Styler — PyArrow on Python 3.14 fails on Styler's
+                    # internal display dataframe even when the source columns are unique.
+                    st.dataframe(_d_ce, use_container_width=True)
+
+            else:
+                st.info("Fetch CE to display this side.")
 
         with _mcx_ct_pe:
-            fig_pe = go.Figure()
-            fig_pe.add_trace(go.Scatter(
-                x=df_mcx.index, y=df_mcx["pe_spread"],
-                name=_pe_label,
-                line=dict(color="#ff4444", width=2.5),
-                fill="tozeroy", fillcolor="rgba(255,68,68,0.07)",
-                hovertemplate="%{x|%H:%M}<br>PE Spread: %{y:.2f}<extra></extra>",
-            ))
-            _mcx_hlines(fig_pe, df_mcx["pe_spread"], "#ff4444")
-            _mcx_layout(fig_pe, f"MCX PE Spread — {_pe_label}")
-            st.plotly_chart(fig_pe, use_container_width=True)
+            if mcx_has_pe:
+                fig_pe = go.Figure()
+                fig_pe.add_trace(go.Scatter(
+                    x=df_mcx.index, y=df_mcx["pe_spread"],
+                    name=_pe_label,
+                    line=dict(color="#ff4444", width=2.5),
+                    fill="tozeroy", fillcolor="rgba(255,68,68,0.07)",
+                    hovertemplate="%{x|%H:%M}<br>PE Spread: %{y:.2f}<extra></extra>",
+                ))
+                _mcx_hlines(fig_pe, df_mcx["pe_spread"], "#ff4444")
+                _mcx_layout(fig_pe, f"MCX PE Spread — {_pe_label}")
+                st.plotly_chart(fig_pe, use_container_width=True)
 
-            with st.expander("📋 PE Spread Data (last 20 candles)"):
-                _d_pe = pd.DataFrame({
-                    f"L1 {mcx_l1_under} PE ({mcx_l1_pe_exp})":               df_mcx["l1_pe"].astype(float),
-                    f"L2 {mcx_l2_under} PE ({mcx_l2_pe_exp})":                df_mcx["l2_pe"].astype(float),
-                    f"L2×{mcx_l2_pe_ratio:g}":                                (df_mcx["l2_pe"] * mcx_l2_pe_ratio).astype(float),
-                    "PE Spread":                                              df_mcx["pe_spread"].astype(float),
-                }).tail(20).round(2)
-                _d_pe.index = _d_pe.index.strftime("%H:%M")
-                st.dataframe(_d_pe, use_container_width=True)
+                with st.expander("📋 PE Spread Data (last 20 candles)"):
+                    _d_pe = pd.DataFrame({
+                        f"L1 {mcx_l1_under} PE ({mcx_l1_pe_exp})":               df_mcx["l1_pe"].astype(float),
+                        f"L2 {mcx_l2_under} PE ({mcx_l2_pe_exp})":                df_mcx["l2_pe"].astype(float),
+                        f"L2×{mcx_l2_pe_ratio:g}":                                (df_mcx["l2_pe"] * mcx_l2_pe_ratio).astype(float),
+                        "PE Spread":                                              df_mcx["pe_spread"].astype(float),
+                    }).tail(20).round(2)
+                    _d_pe.index = _d_pe.index.strftime("%H:%M")
+                    st.dataframe(_d_pe, use_container_width=True)
+
+            else:
+                st.info("Fetch PE to display this side.")
 
     _mcxlog("── tab5 render end ──")
     _refresh_log_top()
