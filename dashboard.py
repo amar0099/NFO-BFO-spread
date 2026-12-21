@@ -378,12 +378,8 @@ def _weekly_symbol_candidates(exchange, underlying, expiry, option_type, strike)
     expiry = str(expiry).strip().upper()
     yy, mm, dd = expiry[0:2], expiry[2:4], expiry[4:6]
 
-    # NSE weekly symbols use YYMMM (for example, 27FEB); BSE weekly
-    # symbols use the numeric YYMMDD form.
-    month_name = _MONTHS[int(mm) - 1]
-    current = (f"{exchange}:{underlying}{yy}{month_name}{strike}{ot}"
-               if exchange.upper() == "NSE"
-               else f"{exchange}:{underlying}{yy}{mm}{dd}{strike}{ot}")
+    # Weekly symbols use the numeric YYMMDD form on both exchanges.
+    current = f"{exchange}:{underlying}{yy}{mm}{dd}{strike}{ot}"
 
     # Older FYERS/NSE-style weekly form: YYMMDD.
     legacy = f"{exchange}:{underlying}{yy}{mm}{dd}{strike}{ot}"
@@ -408,8 +404,6 @@ def build_symbol(exchange, underlying, expiry, option_type, strike):
         kind, expiry = expiry[0], expiry[1:]
         yy, mm, dd = expiry[:2], expiry[2:4], expiry[4:6]
         if kind == "M":
-            if exchange.upper() == "NSE":
-                return f"{exchange}:{underlying}{yy}{mm}{int(dd)}{strike}{ot}"
             return f"{exchange}:{underlying}{yy}{_MONTHS[int(mm) - 1]}{strike}{ot}"
 
     # Use the current compact weekly form as the primary symbol.
