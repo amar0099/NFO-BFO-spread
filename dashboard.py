@@ -378,10 +378,16 @@ def _weekly_symbol_candidates(exchange, underlying, expiry, option_type, strike)
     expiry = str(expiry).strip().upper()
     yy, mm, dd = expiry[0:2], expiry[2:4], expiry[4:6]
 
-    # Weekly symbols use the numeric YYMMDD form on both exchanges.
-    current = f"{exchange}:{underlying}{yy}{mm}{dd}{strike}{ot}"
+    # Current NSE weekly form is YY + one-character month code + DD.
+    # Jan-Sep use 1-9; Oct-Dec use O/N/D. BSE uses numeric YYMMDD.
+    month_code = mm if mm != "10" and mm != "11" and mm != "12" else {
+        "10": "O", "11": "N", "12": "D"
+    }[mm]
+    current = (f"{exchange}:{underlying}{yy}{month_code}{dd}{strike}{ot}"
+               if exchange.upper() == "NSE"
+               else f"{exchange}:{underlying}{yy}{mm}{dd}{strike}{ot}")
 
-    # Older FYERS/NSE-style weekly form: YYMMDD.
+    # Numeric YYMMDD form remains a supported fallback.
     legacy = f"{exchange}:{underlying}{yy}{mm}{dd}{strike}{ot}"
 
     # Preserve order and remove duplicates.
@@ -423,11 +429,8 @@ def fetch_candles(fyers, symbol, interval, date_str=None):
 
     candidates = [str(symbol)]
 
-    # Support both weekly forms:
-    #   legacy  -> NSE:NIFTY26100624800CE
-    #   current -> NSE:NIFTY26O0624800CE
-    # For the current form, some month letters map to more than one month
-    # (M=Mar/May, J=Jun/Jul, A=Apr/Aug), so try all matching legacy forms.
+    # Support current NSE YY{1-9/O/N/D}DD weekly symbols and numeric YYMMDD
+    # legacy symbols in either direction.
     import re
     symbol_upper = str(symbol).upper()
 
@@ -437,36 +440,22 @@ def fetch_candles(fyers, symbol, interval, date_str=None):
     )
     if m_legacy:
         exchange, underlying, yy, mm, dd, strike, ot = m_legacy.groups()
-        month_letter = {
-            "01": "J", "02": "F", "03": "M", "04": "A",
-            "05": "M", "06": "J", "07": "J", "08": "A",
-            "09": "S", "10": "O", "11": "N", "12": "D",
-        }.get(mm)
-        if month_letter:
+        month_code = mm if mm not in ("10", "11", "12") else {"10": "O", "11": "N", "12": "D"}[mm]
+        if exchange == "NSE":
             candidates.append(
-                f"{exchange}:{underlying}{yy}{month_letter}{dd}{strike}{ot}"
+                f"{exchange}:{underlying}{yy}{month_code}{dd}{strike}{ot}"
             )
 
     m_current = re.match(
-        r"^(NSE|BSE):([A-Z0-9]+)(\d{2})([A-Z])(\d{2})(\d+)(CE|PE)$",
+        r"^(NSE):([A-Z0-9]+)(\d{2})([1-9OND])(\d{2})(\d+)(CE|PE)$",
         symbol_upper,
     )
     if m_current:
         exchange, underlying, yy, month_letter, dd, strike, ot = m_current.groups()
-        letter_to_months = {
-            "J": ("01", "06", "07"),
-            "F": ("02",),
-            "M": ("03", "05"),
-            "A": ("04", "08"),
-            "S": ("09",),
-            "O": ("10",),
-            "N": ("11",),
-            "D": ("12",),
-        }
-        for mm in letter_to_months.get(month_letter, ()):
-            candidates.append(
-                f"{exchange}:{underlying}{yy}{mm}{dd}{strike}{ot}"
-            )
+        month_to_number = {str(i): f"{i:02d}" for i in range(1, 10)}
+        month_to_number.update({"O": "10", "N": "11", "D": "12"})
+        mm = month_to_number[month_letter]
+        candidates.append(f"{exchange}:{underlying}{yy}{mm}{dd}{strike}{ot}")
 
     # Remove duplicates while preserving priority.
     candidates = list(dict.fromkeys(candidates))
