@@ -211,7 +211,7 @@ def _load_expiry_cache():
         import json
         with open(EXPIRY_CACHE_FILE) as f:
             data = json.load(f)
-        if data.get("date") == date.today().isoformat() and data.get("version") == 2:
+        if data.get("date") == date.today().isoformat() and data.get("version") == 3:
             return data.get("expiries", {})
     except Exception:
         pass
@@ -222,7 +222,7 @@ def _save_expiry_cache(expiries: dict):
     import json
     try:
         with open(EXPIRY_CACHE_FILE, "w") as f:
-            json.dump({"date": date.today().isoformat(), "version": 2, "expiries": expiries}, f)
+            json.dump({"date": date.today().isoformat(), "version": 3, "expiries": expiries}, f)
     except Exception:
         pass
 
@@ -269,10 +269,10 @@ def _fetch_expiries_from_fyers(client_id, token, fyers_sym):
             else:
                 is_monthly = (dd == last_of_month[(yy, mm)])
             if is_monthly:
-                code  = f"M{yy:02d}{mm:02d}{dd:02d}"
+                code  = f"{yy:02d}{mon}"
                 label = f"{dd:02d} {mon} {yy:02d} (M)"
             else:
-                code  = f"W{yy:02d}{mm:02d}{dd:02d}"
+                code  = f"{yy:02d}{mm:02d}{dd:02d}"
                 label = f"{dd:02d} {mon} {yy:02d} (W)"
             result[label] = code
         return result, None
@@ -378,16 +378,15 @@ def _weekly_symbol_candidates(exchange, underlying, expiry, option_type, strike)
     expiry = str(expiry).strip().upper()
     yy, mm, dd = expiry[0:2], expiry[2:4], expiry[4:6]
 
-    # Current NSE weekly form is YY + one-character month code + DD.
-    # Jan-Sep use 1-9; Oct-Dec use O/N/D. BSE uses numeric YYMMDD.
-    month_code = mm if mm != "10" and mm != "11" and mm != "12" else {
-        "10": "O", "11": "N", "12": "D"
+    # Current compact weekly form used by FYERS, e.g. 26D22.
+    month_letter = {
+        "01": "J", "02": "F", "03": "M", "04": "A",
+        "05": "M", "06": "J", "07": "J", "08": "A",
+        "09": "S", "10": "O", "11": "N", "12": "D",
     }[mm]
-    current = (f"{exchange}:{underlying}{yy}{month_code}{dd}{strike}{ot}"
-               if exchange.upper() == "NSE"
-               else f"{exchange}:{underlying}{yy}{mm}{dd}{strike}{ot}")
+    current = f"{exchange}:{underlying}{yy}{month_letter}{dd}{strike}{ot}"
 
-    # Numeric YYMMDD form remains a supported fallback.
+    # Legacy numeric YYMMDD form.
     legacy = f"{exchange}:{underlying}{yy}{mm}{dd}{strike}{ot}"
 
     # Preserve order and remove duplicates.
@@ -397,7 +396,7 @@ def _weekly_symbol_candidates(exchange, underlying, expiry, option_type, strike)
 def build_symbol(exchange, underlying, expiry, option_type, strike):
     """Build the primary FYERS option symbol.
 
-    Expiry selectors encode kind and full date (MYYMMDD or WYYMMDD).
+    Monthly expiry is YYMMM; weekly expiry is YYMMDD internally.
     """
     ot = "CE" if option_type.upper() in ("C", "CE") else "PE"
     expiry = str(expiry).strip().upper()
@@ -406,11 +405,11 @@ def build_symbol(exchange, underlying, expiry, option_type, strike):
     if len(expiry) == 5 and expiry[:2].isdigit() and expiry[2:] in _MONTHS:
         return f"{exchange}:{underlying}{expiry}{strike}{ot}"
 
-    if expiry[:1] in ("M", "W"):
-        kind, expiry = expiry[0], expiry[1:]
-        yy, mm, dd = expiry[:2], expiry[2:4], expiry[4:6]
-        if kind == "M":
-            return f"{exchange}:{underlying}{yy}{_MONTHS[int(mm) - 1]}{strike}{ot}"
+    if expiry[:1] == "M" and len(expiry) == 7 and expiry[1:].isdigit():
+        expiry = f"{expiry[1:3]}{_MONTHS[int(expiry[3:5]) - 1]}"
+        return f"{exchange}:{underlying}{expiry}{strike}{ot}"
+    if expiry[:1] == "W" and len(expiry) == 7 and expiry[1:].isdigit():
+        expiry = expiry[1:]
 
     # Use the current compact weekly form as the primary symbol.
     # fetch_candles() will automatically try the legacy YYMMDD form if needed.
@@ -429,8 +428,7 @@ def fetch_candles(fyers, symbol, interval, date_str=None):
 
     candidates = [str(symbol)]
 
-    # Support current NSE YY{1-9/O/N/D}DD weekly symbols and numeric YYMMDD
-    # legacy symbols in either direction.
+    # Support both weekly forms: compact month letter and numeric YYMMDD.
     import re
     symbol_upper = str(symbol).upper()
 
@@ -440,22 +438,29 @@ def fetch_candles(fyers, symbol, interval, date_str=None):
     )
     if m_legacy:
         exchange, underlying, yy, mm, dd, strike, ot = m_legacy.groups()
-        month_code = mm if mm not in ("10", "11", "12") else {"10": "O", "11": "N", "12": "D"}[mm]
-        if exchange == "NSE":
+        month_letter = {
+            "01": "J", "02": "F", "03": "M", "04": "A",
+            "05": "M", "06": "J", "07": "J", "08": "A",
+            "09": "S", "10": "O", "11": "N", "12": "D",
+        }.get(mm)
+        if month_letter:
             candidates.append(
-                f"{exchange}:{underlying}{yy}{month_code}{dd}{strike}{ot}"
+                f"{exchange}:{underlying}{yy}{month_letter}{dd}{strike}{ot}"
             )
 
     m_current = re.match(
-        r"^(NSE):([A-Z0-9]+)(\d{2})([1-9OND])(\d{2})(\d+)(CE|PE)$",
+        r"^(NSE|BSE):([A-Z0-9]+)(\d{2})([A-Z])(\d{2})(\d+)(CE|PE)$",
         symbol_upper,
     )
     if m_current:
         exchange, underlying, yy, month_letter, dd, strike, ot = m_current.groups()
-        month_to_number = {str(i): f"{i:02d}" for i in range(1, 10)}
-        month_to_number.update({"O": "10", "N": "11", "D": "12"})
-        mm = month_to_number[month_letter]
-        candidates.append(f"{exchange}:{underlying}{yy}{mm}{dd}{strike}{ot}")
+        letter_to_months = {
+            "J": ("01", "06", "07"), "F": ("02",),
+            "M": ("03", "05"), "A": ("04", "08"),
+            "S": ("09",), "O": ("10",), "N": ("11",), "D": ("12",),
+        }
+        for mm in letter_to_months.get(month_letter, ()):
+            candidates.append(f"{exchange}:{underlying}{yy}{mm}{dd}{strike}{ot}")
 
     # Remove duplicates while preserving priority.
     candidates = list(dict.fromkeys(candidates))
