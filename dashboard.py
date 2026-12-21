@@ -378,13 +378,9 @@ def _weekly_symbol_candidates(exchange, underlying, expiry, option_type, strike)
     expiry = str(expiry).strip().upper()
     yy, mm, dd = expiry[0:2], expiry[2:4], expiry[4:6]
 
-    # Current compact weekly form used by FYERS, e.g. 26D22.
-    month_letter = {
-        "01": "J", "02": "F", "03": "M", "04": "A",
-        "05": "M", "06": "J", "07": "J", "08": "A",
-        "09": "S", "10": "O", "11": "N", "12": "D",
-    }[mm]
-    current = f"{exchange}:{underlying}{yy}{month_letter}{dd}{strike}{ot}"
+    # Current compact weekly form uses 1-9 for Jan-Sep, then O/N/D.
+    month_code = mm.lstrip("0") if int(mm) < 10 else {"10": "O", "11": "N", "12": "D"}[mm]
+    current = f"{exchange}:{underlying}{yy}{month_code}{dd}{strike}{ot}"
 
     # Legacy numeric YYMMDD form.
     legacy = f"{exchange}:{underlying}{yy}{mm}{dd}{strike}{ot}"
@@ -438,29 +434,24 @@ def fetch_candles(fyers, symbol, interval, date_str=None):
     )
     if m_legacy:
         exchange, underlying, yy, mm, dd, strike, ot = m_legacy.groups()
-        month_letter = {
-            "01": "J", "02": "F", "03": "M", "04": "A",
-            "05": "M", "06": "J", "07": "J", "08": "A",
-            "09": "S", "10": "O", "11": "N", "12": "D",
+        month_code = mm.lstrip("0") if mm in tuple(f"0{i}" for i in range(1, 10)) else {
+            "10": "O", "11": "N", "12": "D"
         }.get(mm)
-        if month_letter:
+        if month_code:
             candidates.append(
-                f"{exchange}:{underlying}{yy}{month_letter}{dd}{strike}{ot}"
+                f"{exchange}:{underlying}{yy}{month_code}{dd}{strike}{ot}"
             )
 
     m_current = re.match(
-        r"^(NSE|BSE):([A-Z0-9]+)(\d{2})([A-Z])(\d{2})(\d+)(CE|PE)$",
+        r"^(NSE|BSE):([A-Z0-9]+)(\d{2})([1-9OND])(\d{2})(\d+)(CE|PE)$",
         symbol_upper,
     )
     if m_current:
         exchange, underlying, yy, month_letter, dd, strike, ot = m_current.groups()
-        letter_to_months = {
-            "J": ("01", "06", "07"), "F": ("02",),
-            "M": ("03", "05"), "A": ("04", "08"),
-            "S": ("09",), "O": ("10",), "N": ("11",), "D": ("12",),
-        }
-        for mm in letter_to_months.get(month_letter, ()):
-            candidates.append(f"{exchange}:{underlying}{yy}{mm}{dd}{strike}{ot}")
+        month_to_number = {str(i): f"{i:02d}" for i in range(1, 10)}
+        month_to_number.update({"O": "10", "N": "11", "D": "12"})
+        mm = month_to_number[month_letter]
+        candidates.append(f"{exchange}:{underlying}{yy}{mm}{dd}{strike}{ot}")
 
     # Remove duplicates while preserving priority.
     candidates = list(dict.fromkeys(candidates))
